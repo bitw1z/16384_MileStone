@@ -1,6 +1,6 @@
 import numpy as np 
 from xarm7_lib import Robot 
-from scipy.spatial.transform import Rotation 
+from scipy.spatial.transform import Rotation , Slerp
 
 class Robot_Computator():
     def __init__(self): 
@@ -98,7 +98,7 @@ class Robot_Computator():
             
             
             error = np.concatenate((pos_error, rot_error))
-            print(np.linalg.norm(error))
+            # print(np.linalg.norm(error))
 
             if np.linalg.norm(error) < tolerance:
                 return q_current
@@ -107,6 +107,105 @@ class Robot_Computator():
             q_current = q_current - learning_rate * gradient
         
         return q_current
+
+    # returns the transform from end effector to light saber tip all in the robot base frame
+    # runs the camera detection and does the rest of the math for that
+    def find_ee_tip_transform(self, robot, detector, color = "green"):
+        #def select_farthest_point(robot, robot_computator):
+        state = detector.query(color)
+        while state is None:
+            state = detector.query(color)
+    
+        x1, x2 = state[0], state[1]
+
+        current_q = robot.joint_values
+        self.forward_kinematics(current_q)
+        ee_position = self.transform[-1][:3, 3]
+        ee_rotation = self.transform[-1][:3, :3]
+
+        x1_dist = np.linalg.norm((x1 - ee_position))
+        x2_dist = np.linalg.norm((x2 - ee_position))
+
+        if x1_dist > x2_dist: 
+            hilt_pos = x2
+            tip_pos = x1
+        else: 
+            hilt_pos = x1
+            tip_pos = x2 
+
+        x, y, z = tip_pos
+
+        hilt_to_tip = tip_pos - hilt_pos
+        ls_z = hilt_to_tip / np.linalg.norm(hilt_to_tip)
+
+        ls_ref_y = ee_rotation[:3,1]
+        ls_y = ls_ref_y - (np.dot(ls_ref_y, ls_z)/(np.linalg.norm(ls_z)**2)) * ls_z
+        ls_y = ls_y / np.linalg.norm(ls_y)
+
+        ls_x = np.cross(ls_y,ls_z)
+
+        H_base_tip = np.array([[ls_x[0], ls_y[0], ls_z[0], x], 
+                             [ls_x[1], ls_y[1], ls_z[1], y],
+                             [ls_x[2], ls_y[2], ls_z[2], z],
+                             [0, 0, 0, 1]]) 
+
+        H_base_ee_inv = np.linalg.inv(self.transform[-1])
+        H_ee_tip = H_base_ee_inv @ H_base_tip
+
+        return H_ee_tip, H_base_tip
+
+    
+    # this gives a ramped trajectory in 
+    def ramped_trajectory(self,robot, robot_computator, goal_pose):
+        current_q = robot.joint_values
+        self.forward_kinematics(current_q)
+        ee_position = self.transform[-1][:3, 3]
+        ee_rotation = self.transform[-1][:3, :3]
+
+        goal_position = goal_pose[:3, 3]
+
+        step_dist = 0.01
+        distance = np.linalg.norm(goal_position-ee_position)
+        num_steps = int(distance / step_dist)
+
+
+        linear_traj = np.linspace(ee_position, goal_position, num_steps)
+        # if linear_traj.shape[0] < 30:
+        #     raise "trajectory to short to calculate easy trapezoidal trajectory"
+
+        speeds = np.ones(linear_traj.shape[0])
+        # for i in range(10):
+        #     speeds[i] = i*0.1 + 0.1
+        # for i in range(10):
+        #     speeds[-(i+1)] = i*0.1 + 0.1
+
+        goal_rot = goal_pose[:3, :3]
+        R_start = Rotation.from_matrix(ee_rotation)
+        R_end = Rotation.from_matrix(goal_rot)
+        slerp = Slerp([0.0, 1.0], Rotation.concatenate([R_start, R_end]))
+        rotation_traj = slerp(np.linspace(0.0, 1.0, num_steps))
+        rotation_traj = rotation_traj.as_matrix()
+
+
+
+        # command the positions
+        for i in range(num_steps):
+            target_xyz = linear_traj[i]
+            target_speed = speeds[i]
+
+            desired_ee_pose = np.eye(4)
+            desired_ee_pose[:3,:3] = rotation_traj[i]
+            desired_ee_pose[:3,3] = linear_traj[i]
+
+            print(desired_ee_pose)
+
+            q_current = robot.joint_values
+            q = robot_computator.inverse_kinematics(q_current, desired_ee_pose)
+            robot.set_joint_targets(q, speed = speeds[i])
+
+
+
+
     
             
 def main(): 
@@ -119,205 +218,231 @@ def main():
     with Robot() as robot:
         robot.register_visualizer(detector)
 
-
-
-        """
+        
         # STEP 1 OF MILESTONE 1
-        
-        robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0]) # home pose
-        q_current = robot.joint_values
-        start_pose = robot_computator.forward_kinematics(q_current)[:3, 3]
-        print("initial pose = ", start_pose)
-        
-        num_steps = 10
-        dt = 1.0 / num_steps
-        for i in range(3):
-            for _ in range(num_steps):
-                desired_motion = np.zeros(3)
-                desired_motion[i] = 100
+        def milestone_1():
+            robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0]) # home pose
+            q_current = robot.joint_values
+            start_pose = robot_computator.forward_kinematics(q_current)[:3, 3]
+            print("initial pose = ", start_pose)
+            
+            num_steps = 10
+            dt = 1.0 / num_steps
+            for i in range(3):
+                for _ in range(num_steps):
+                    desired_motion = np.zeros(3)
+                    desired_motion[i] = 100
 
-                delta_x = desired_motion / num_steps
+                    delta_x = desired_motion / num_steps
+                    x_dot = delta_x / dt
+                    q_current = np.asarray(robot.joint_values, dtype=float)
+                    q_dot = np.linalg.pinv(robot_computator.jacobian(q_current)) @ x_dot
+                    q_next = q_current + q_dot * dt
+                    robot.set_joint_targets(q_next)
+
+                q_current = robot.joint_values
+                end_pose = robot_computator.forward_kinematics(q_current)[:3, 3] 
+                print(f"{i}end pose = ", end_pose)
+                print(f"{i}th delta = ", end_pose - start_pose)
+            
+            # STEP 2 OF MILESTONE 1 
+            robot.grip(1.0)
+            robot.free_drive()
+            input("Enter to stop\n")
+            robot.end_free_drive()
+
+            saved_pose_q = np.array([0.027495, 0.226465, 0.070983, 0.349805, 0.038457, 0.141063, 0.033092])
+            robot.set_joint_targets(saved_pose_q)
+
+            num_steps = 10
+            dt = 1.0 / num_steps
+
+            for _ in range(num_steps):
+                delta_x = np.array([0, 0, -35]) / num_steps
                 x_dot = delta_x / dt
                 q_current = np.asarray(robot.joint_values, dtype=float)
                 q_dot = np.linalg.pinv(robot_computator.jacobian(q_current)) @ x_dot
                 q_next = q_current + q_dot * dt
                 robot.set_joint_targets(q_next)
 
-            q_current = robot.joint_values
-            end_pose = robot_computator.forward_kinematics(q_current)[:3, 3] 
-            print(f"{i}end pose = ", end_pose)
-            print(f"{i}th delta = ", end_pose - start_pose)
-        
-        # STEP 2 OF MILESTONE 1 
-        robot.grip(1.0)
-        robot.free_drive()
-        input("Enter to stop\n")
-        robot.end_free_drive()
+            robot.grip(0.27, speed=0.2)
 
-        saved_pose_q = np.array([0.027495, 0.226465, 0.070983, 0.349805, 0.038457, 0.141063, 0.033092])
-        robot.set_joint_targets(saved_pose_q)
+            for _ in range(num_steps):
+                delta_x = np.array([0, 0, 35]) / num_steps
+                x_dot = delta_x / dt
+                q_current = np.asarray(robot.joint_values, dtype=float)
+                q_dot = np.linalg.pinv(robot_computator.jacobian(q_current)) @ x_dot
+                q_next = q_current + q_dot * dt
+                robot.set_joint_targets(q_next)
 
-        num_steps = 10
-        dt = 1.0 / num_steps
+            robot.stop()
+            
 
-        for _ in range(num_steps):
-            delta_x = np.array([0, 0, -35]) / num_steps
-            x_dot = delta_x / dt
-            q_current = np.asarray(robot.joint_values, dtype=float)
-            q_dot = np.linalg.pinv(robot_computator.jacobian(q_current)) @ x_dot
-            q_next = q_current + q_dot * dt
-            robot.set_joint_targets(q_next)
-
-        robot.grip(0.27, speed=0.2)
-
-        for _ in range(num_steps):
-            delta_x = np.array([0, 0, 35]) / num_steps
-            x_dot = delta_x / dt
-            q_current = np.asarray(robot.joint_values, dtype=float)
-            q_dot = np.linalg.pinv(robot_computator.jacobian(q_current)) @ x_dot
-            q_next = q_current + q_dot * dt
-            robot.set_joint_targets(q_next)
-
-        robot.stop()
-        
         # STEP 1 of MILESTONE 2 
-        robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0]) # home pose
-        robot.grip(1.0) # open the gripper
-        desired_ee_pose = np.array([[0, 0, 1, 0.6], 
-                                    [0, -1, 0, 0], 
-                                    [1, 0, 0, 0.3], 
-                                    [0, 0, 0, 1]])
-        q_current = robot.joint_values
-        q = robot_computator.inverse_kinematics(q_current, desired_ee_pose)
-        robot.set_joint_targets(q)
+        def milestone_2():
+            robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0]) # home pose
+            robot.grip(1.0) # open the gripper
+            desired_ee_pose = np.array([[0, 0, 1, 0.6], 
+                                        [0, -1, 0, 0], 
+                                        [1, 0, 0, 0.3], 
+                                        [0, 0, 0, 1]])
+            q_current = robot.joint_values
+            q = robot_computator.inverse_kinematics(q_current, desired_ee_pose)
+            robot.set_joint_targets(q)
 
-        desired_ee_pose = np.array([[0, 1, 0, 0.4], 
-                                    [0, 0, 1, 0.2], 
-                                    [1, 0, 0, 0.25], 
-                                    [0, 0, 0, 1]])
-        q_current = robot.joint_values
-        q = robot_computator.inverse_kinematics(q_current, desired_ee_pose)
-        robot.set_joint_targets(q)
-        
-        robot.grip(1.0)
-        robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0])
+            desired_ee_pose = np.array([[0, 1, 0, 0.4], 
+                                        [0, 0, 1, 0.2], 
+                                        [1, 0, 0, 0.25], 
+                                        [0, 0, 0, 1]])
+            q_current = robot.joint_values
+            q = robot_computator.inverse_kinematics(q_current, desired_ee_pose)
+            robot.set_joint_targets(q)
+            
+            robot.grip(1.0)
+            robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0])
 
-        saved_pose_q = np.array([2.34500e-03, 3.54066e-01, 9.83950e-02, 3.34839e-01, 2.88000e-04, 5.16220e-02, 8.15370e-02])
-        robot.set_joint_targets(saved_pose_q)
-        robot.grip(0.25, speed=0.2)
-        
+            saved_pose_q = np.array([2.34500e-03, 3.54066e-01, 9.83950e-02, 3.34839e-01, 2.88000e-04, 5.16220e-02, 8.15370e-02])
+            robot.set_joint_targets(saved_pose_q)
+            robot.grip(0.25, speed=0.2)
+            
 
-        robot.grip(1)
-        robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0])
+            robot.grip(1)
+            robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0])
 
-        approach_pose_q = np.array([[-0.027909,  0.423891, -0.425588,  0.714793, -0.147502,  0.30308,  -0.292931]])
-        robot.set_joint_targets(approach_pose_q)
+            approach_pose_q = np.array([[-0.027909,  0.423891, -0.425588,  0.714793, -0.147502,  0.30308,  -0.292931]])
+            robot.set_joint_targets(approach_pose_q)
 
-        saved_pose_q = np.array([-0.249469,  0.57446,  -0.203454,  0.837529,  0.2013, 0.319728, -0.646878])
-        robot.set_joint_targets(saved_pose_q)
-        robot.grip(0.25, speed=0.2)
+            saved_pose_q = np.array([-0.249469,  0.57446,  -0.203454,  0.837529,  0.2013, 0.319728, -0.646878])
+            robot.set_joint_targets(saved_pose_q)
+            robot.grip(0.25, speed=0.2)
 
-        clear_q = np.array([[-0.248467, 0.182317, -0.285644,  0.802882, 0.189809, 0.601524, -0.687375]])
-        robot.set_joint_targets(clear_q)
+            clear_q = np.array([[-0.248467, 0.182317, -0.285644,  0.802882, 0.189809, 0.601524, -0.687375]])
+            robot.set_joint_targets(clear_q)
 
-        def select_farthest_point(robot, robot_computator):
-            state = detector.query("green")
-            while state is None:
+            
+
+            def select_farthest_point(robot, robot_computator):
                 state = detector.query("green")
-        
-            x1, x2 = state[0], state[1]
-            print(x1, x2)
+                while state is None:
+                    state = detector.query("green")
+            
+                x1, x2 = state[0], state[1]
+                print(x1, x2)
 
+                current_q = robot.joint_values
+                robot_computator.forward_kinematics(current_q)
+                ee_position = robot_computator.transform[-1][:3, 3]
+
+                x1_dist = np.linalg.norm((x1 - ee_position))
+                x2_dist = np.linalg.norm((x2 - ee_position))
+
+                if x1_dist > x2_dist: 
+                    return x1
+                else: 
+                    return x2 
+
+            tip = select_farthest_point(robot, robot_computator)
+            x, y, z = tip
             current_q = robot.joint_values
             robot_computator.forward_kinematics(current_q)
-            ee_position = robot_computator.transform[-1][:3, 3]
+            
+            H_base_tip = np.array([[0, 0, 1, x], 
+                                [0, -1, 0, y],
+                                [1, 0, 0, z],
+                                [0, 0, 0, 1]]) 
 
-            x1_dist = np.linalg.norm((x1 - ee_position))
-            x2_dist = np.linalg.norm((x2 - ee_position))
+            ee_rot = robot_computator.transform[-1][:3, :3]
+            ee_pos = robot_computator.transform[-1][:3, 3]
 
-            if x1_dist > x2_dist: 
-                return x1
-            else: 
-                return x2 
+            H_base_ee_inv = np.linalg.inv(robot_computator.transform[-1])
+            H_ee_tip = H_base_ee_inv @ H_base_tip
 
-        tip = select_farthest_point(robot, robot_computator)
-        x, y, z = tip
-        current_q = robot.joint_values
-        robot_computator.forward_kinematics(current_q)
+            print(H_base_tip)
+            
+            
+            
+            # horizontal move
+            desired_tip = np.array([[0, 1, 0, x],
+                                    [0, 0, 1, y + 0.3],
+                                    [1 ,0, 0, z],
+                                    [0, 0, 0, 1]])
+            desired_ee_pose = desired_tip @ np.linalg.inv(H_ee_tip)
+
+            current_q = robot.joint_values
+            desired_q = robot_computator.inverse_kinematics(current_q, desired_ee_pose)
+            desired_pose = robot_computator.forward_kinematics(desired_q)
+            
+            robot.set_joint_targets(desired_q)
+
+            # vertical move
+            desired_tip = np.array([[1, 0, 0, x - 0.5],
+                                    [0, 1, 0, y + 0.3],
+                                    [0 ,0, 1, z + 0.5],
+                                    [0, 0, 0, 1]])
+
+            desired_ee_pose = desired_tip @ np.linalg.inv(H_ee_tip)
+
+            current_q = robot.joint_values
+            desired_q = robot_computator.inverse_kinematics(current_q, desired_ee_pose)
+            desired_pose = robot_computator.forward_kinematics(desired_q)
+            
+            robot.set_joint_targets(desired_q)
         
-        H_base_tip = np.array([[0, 0, 1, x], 
-                             [0, -1, 0, y],
-                             [1, 0, 0, z],
-                             [0, 0, 0, 1]]) 
+        def find_plane():
+            # step 3 of MILESTONE 2 
+            import time
+            start = time.time()
+            points = []
+            while True:
+                state = detector.query("green")
+                if state is not None: 
+                    print("found point")
+                    x1, x2 = state[0], state[1]
+                    points.append(x1)
+                    points.append(x2)
 
-        ee_rot = robot_computator.transform[-1][:3, :3]
-        ee_pos = robot_computator.transform[-1][:3, 3]
+                if len(points) > 1000: 
+                    break
 
-        H_base_ee_inv = np.linalg.inv(robot_computator.transform[-1])
-        H_ee_tip = H_base_ee_inv @ H_base_tip
+                end = time.time()
+                if int(end - start) > 20: # sweep 2 seconds 
+                    break 
+            
+            print("done", len(points))
+            points = np.array(points)
+
+            centroid = np.mean(points, axis=0)
+            points = points - centroid 
+
+            __, singular_values, vh = np.linalg.svd(points)
+            normal = vh[-1]
+
+            d = -np.dot(normal, centroid)
+
+            a, b, c = normal 
+            while True:
+                detector.draw_plane(np.array([a, b, c, d]))
+
+            return a,b,c,d
+
+
+        #ee_to_tip, base_to_tip= robot_computator.find_ee_tip_transform(robot, detector, color = "red")
+
+        # robot.free_drive()
+        # input("Enter to stop\n")
+        # robot.end_free_drive()
+
         
+        home_pose = np.array([[ 1.00000000e+00,  0.00000000e+00,  0.00000000e+00 , 2.06000000e-01],
+                            [ 0.00000000e+00, -1.00000000e+00, -1.22464680e-16, -7.48871518e-17],
+                            [ 0.00000000e+00,  1.22464680e-16, -1.00000000e+00, -5.15000000e-02],
+                            [ 0.00000000e+00,  0.00000000e+00,  0.00000000e+00,  1.00000000e+00],])
+        # robot_computator.ramped_trajectory(robot, robot_computator, home_pose)
+
+        a,b,c,d = find_plane()
         
-        # horizontal move
-        desired_tip = np.array([[0, 1, 0, x],
-                                [0, 0, 1, y + 0.3],
-                                [1 ,0, 0, z],
-                                [0, 0, 0, 1]])
-        desired_ee_pose = desired_tip @ np.linalg.inv(H_ee_tip)
 
-        current_q = robot.joint_values
-        desired_q = robot_computator.inverse_kinematics(current_q, desired_ee_pose)
-        desired_pose = robot_computator.forward_kinematics(desired_q)
-        
-        robot.set_joint_targets(desired_q)
 
-        # vertical move
-        desired_tip = np.array([[1, 0, 0, x - 0.5],
-                                [0, 1, 0, y + 0.3],
-                                [0 ,0, 1, z + 0.5],
-                                [0, 0, 0, 1]])
-
-        desired_ee_pose = desired_tip @ np.linalg.inv(H_ee_tip)
-
-        current_q = robot.joint_values
-        desired_q = robot_computator.inverse_kinematics(current_q, desired_ee_pose)
-        desired_pose = robot_computator.forward_kinematics(desired_q)
-        
-        robot.set_joint_targets(desired_q)
-        """
-
-        # step 3 of MILESTONE 2 
-        import time
-        start = time.time()
-        points = []
-        while True:
-            state = detector.query("green")
-            if state is not None: 
-                print("found point")
-                x1, x2 = state[0], state[1]
-                points.append(x1)
-                points.append(x2)
-
-            if len(points) > 1000: 
-                break
-
-            end = time.time()
-            if int(end - start) > 20: # sweep 2 seconds 
-                break 
-        
-        print("done", len(points))
-        points = np.array(points)
-
-        centroid = np.mean(points, axis=0)
-        points = points - centroid 
-
-        __, singular_values, vh = np.linalg.svd(points)
-        normal = vh[-1]
-
-        d = -np.dot(normal, centroid)
-
-        a, b, c = normal 
-        while True:
-            detector.draw_plane(np.array([a, b, c, d]))
 
 if __name__ == "__main__":
     main()
