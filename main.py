@@ -186,8 +186,6 @@ class Robot_Computator():
         rotation_traj = slerp(np.linspace(0.0, 1.0, num_steps))
         rotation_traj = rotation_traj.as_matrix()
 
-
-
         # command the positions
         for i in range(num_steps):
             target_xyz = linear_traj[i]
@@ -276,7 +274,6 @@ def main():
                 robot.set_joint_targets(q_next)
 
             robot.stop()
-            
 
         # STEP 1 of MILESTONE 2 
         def milestone_2():
@@ -440,10 +437,34 @@ def main():
         # robot_computator.ramped_trajectory(robot, robot_computator, home_pose)
 
         a,b,c,d = find_plane()
+        safe_point = np.array([]) # free drive and find the choose our fair point 
+        normal = np.array([a, b, c])
         
+        def project_onto_plane(point, normal, d):
+            point = np.asarray(point, dtype=float)
+            normal = np.asarray(normal, dtype=float)
+            
+            norm_sq = np.dot(normal, normal)
+            if norm_sq == 0:
+                raise ValueError("The plane normal must be nonzero.")
 
+            return point - ((np.dot(normal, point) + d) / norm_sq) * normal
 
-
+        plane_ctr_pt = project_onto_plane(safe_point, normal, d)
+        
+        vec_on_plane = np.array([-b, a, 0])
+        vec_on_plane = vec_on_plane / np.linalg.norm(vec_on_plane)
+        v1 = vec_on_plane * 0.015
+        v2 = vec_on_plane * (-0.015)
+        
+        p1 = plane_ctr_pt + v1 
+        p2 = plane_ctr_pt + v2 
+        
+        H_ee_tip, H_base_tip = robot_computator.find_ee_tip_transform(robot, detector, color = "green")
+        
+        
+        
+        
 if __name__ == "__main__":
     main()
 
