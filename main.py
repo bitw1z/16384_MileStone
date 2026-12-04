@@ -2,6 +2,10 @@ import numpy as np
 from xarm7_lib import Robot 
 from scipy.spatial.transform import Rotation , Slerp
 
+COLOR = "green"
+
+
+
 class Robot_Computator():
     def __init__(self): 
         self.x_arm_kinematic_params = [(0, 0, 0.267, 0), 
@@ -110,6 +114,42 @@ class Robot_Computator():
         
         return q_current
 
+    def find_plane(self, detector, color):
+        # step 3 of MILESTONE 2 
+        import time
+        start = time.time()
+        points = []
+        while True:
+            state = detector.query(color)
+            if state is not None: 
+                print("found point")
+                x1, x2 = state[0], state[1]
+                points.append(x1)
+                points.append(x2)
+
+            if len(points) > 1000: 
+                break
+
+            end = time.time()
+            if int(end - start) > 20: # sweep 2 seconds 
+                break 
+        
+        print("done", len(points))
+        points = np.array(points)
+
+        centroid = np.mean(points, axis=0)
+        points = points - centroid 
+
+        __, singular_values, vh = np.linalg.svd(points)
+        normal = vh[-1]
+
+        d = -np.dot(normal, centroid)
+
+        a, b, c = normal 
+        detector.draw_plane(np.array([a, b, c, d]))
+
+        return a,b,c,d
+
     # returns the transform from end effector to light saber tip all in the robot base frame
     # runs the camera detection and does the rest of the math for that
     def find_ee_tip_transform(self, robot, detector, color = "green"):
@@ -167,7 +207,7 @@ class Robot_Computator():
         # find tip to ee transform
         # H_ee_tip, H_base_tip = robot_computator.find_ee_tip_transform(robot, detector, color)
         H_ee_tip = robot_computator.H_ee_tip
-        H_base_tip = robot_computator.H_base_tip
+        H_base_tip = self.transform[-1] @ H_ee_tip
         H_tip_ee = np.linalg.inv(H_ee_tip)
         
         tip_start_position = H_base_tip[:3, 3]
@@ -180,8 +220,8 @@ class Robot_Computator():
         print(distance)
         num_steps = int(distance / step_dist)
         num_steps = max(num_steps, 10)
+        num_steps = 3
         print("num_steps:", num_steps)
-
 
         linear_traj = np.linspace(tip_start_position, goal_position, num_steps)
         # if linear_traj.shape[0] < 30:
@@ -235,6 +275,16 @@ class Robot_Computator():
             q = robot_computator.inverse_kinematics(q_current, desired_ee_pose)
             robot.set_joint_targets(q, speed = speeds[i])
 
+    def project_onto_plane(self, point, normal, d):
+        point = np.asarray(point, dtype=float)
+        normal = np.asarray(normal, dtype=float)
+        
+        norm_sq = np.dot(normal, normal)
+        if norm_sq == 0:
+            raise ValueError("The plane normal must be nonzero.")
+
+        return point - ((np.dot(normal, point) + d) / norm_sq) * normal
+
  
 def main(): 
     from xarm7_lib import Robot
@@ -246,7 +296,6 @@ def main():
     with Robot() as robot:
         robot.register_visualizer(detector)
 
-        
         # STEP 1 OF MILESTONE 1
         def milestone_1():
             robot.set_joint_targets([0, 0, 0, 0, 0, 0, 0]) # home pose
@@ -414,43 +463,6 @@ def main():
             desired_pose = robot_computator.forward_kinematics(desired_q)
             
             robot.set_joint_targets(desired_q)
-        
-        def find_plane(color):
-            # step 3 of MILESTONE 2 
-            import time
-            start = time.time()
-            points = []
-            while True:
-                state = detector.query(color)
-                if state is not None: 
-                    print("found point")
-                    x1, x2 = state[0], state[1]
-                    points.append(x1)
-                    points.append(x2)
-
-                if len(points) > 1000: 
-                    break
-
-                end = time.time()
-                if int(end - start) > 20: # sweep 2 seconds 
-                    break 
-            
-            print("done", len(points))
-            points = np.array(points)
-
-            centroid = np.mean(points, axis=0)
-            points = points - centroid 
-
-            __, singular_values, vh = np.linalg.svd(points)
-            normal = vh[-1]
-
-            d = -np.dot(normal, centroid)
-
-            a, b, c = normal 
-            detector.draw_plane(np.array([a, b, c, d]))
-
-            return a,b,c,d
-
 
         #ee_to_tip, base_to_tip= robot_computator.find_ee_tip_transform(robot, detector, color = "red")
         # robot_computator.ramped_trajectory(robot, robot_computator, home_pose)
@@ -458,9 +470,9 @@ def main():
         # robot.grip(0.25)
         # exit(0)
 
-        # robot.free_drive()
-        # input("Enter to stop\n")
-        # robot.end_free_drive()
+        robot.free_drive()
+        input("Enter to stop\n")
+        robot.end_free_drive()
 
 
         # a,b,c,d = find_plane("red")
@@ -469,17 +481,7 @@ def main():
         safe_point = np.array([0.38951388, -0.00207761, 0.1317713]) 
         normal = np.array([a, b, c])
         
-        def project_onto_plane(point, normal, d):
-            point = np.asarray(point, dtype=float)
-            normal = np.asarray(normal, dtype=float)
-            
-            norm_sq = np.dot(normal, normal)
-            if norm_sq == 0:
-                raise ValueError("The plane normal must be nonzero.")
-
-            return point - ((np.dot(normal, point) + d) / norm_sq) * normal
-
-        plane_ctr_pt = project_onto_plane(safe_point, normal, d)
+        plane_ctr_pt = robot_computator.project_onto_plane(safe_point, normal, d)
         
         vec_on_plane = np.array([-b, a, 0])
         vec_on_plane = vec_on_plane / np.linalg.norm(vec_on_plane)
@@ -504,18 +506,13 @@ def main():
 
         p2_q = robot_computator.inverse_kinematics(robot.joint_values, p2_pose)
         # robot.set_joint_targets(p2_q)
-        
 
-
-
-        H_ee_tip, H_base_tip = robot_computator.find_ee_tip_transform(robot, detector, "red")
+        H_ee_tip, H_base_tip = robot_computator.find_ee_tip_transform(robot, detector, COLOR)
         robot_computator.H_ee_tip = H_ee_tip
-        robot_computator.H_base_tip = H_base_tip
 
         # needed for pose rotation to match current light saber rotation
         p1_pose[:3,:3] = H_base_tip[:3,:3]
         p2_pose[:3,:3] = H_base_tip[:3,:3]
-
 
         # move between two points on the planen
         # print("p1")
@@ -529,38 +526,37 @@ def main():
         # robot_computator.ramped_trajectory(robot, detector, robot_computator, p2_pose, "red")
         # print("after p2")
 
+        # Re-orient with SLERP 
         #keep rotating back and forth
         while True:
             
             p1_pose[0, 3] += 0.15
             p3_pose = p1_pose.copy()
             p3_pose[:3,:3] = np.array([[0, 0, 1],
-                                    [0, -1, 0],
-                                    [1, 0, 0]])        
-
-            H_ee_tip, H_base_tip = robot_computator.find_ee_tip_transform(robot, detector, "red")
-            robot_computator.H_ee_tip = H_ee_tip
-            robot_computator.H_base_tip = H_base_tip
+                                       [0, -1, 0],
+                                       [1, 0, 0]])        
 
 
-            robot_computator.ramped_trajectory(robot, detector, robot_computator, p1_pose, "red")
-            print("after p2")
+            # robot_computator.ramped_trajectory(robot, detector, robot_computator, p1_pose, COLOR)
+            print("after p1")
 
-            H_ee_tip, H_base_tip = robot_computator.find_ee_tip_transform(robot, detector, "red")
-            robot_computator.H_ee_tip = H_ee_tip
-            robot_computator.H_base_tip = H_base_tip
-
-            
-
-            robot_computator.ramped_trajectory(robot, detector, robot_computator, p3_pose, "red")
+            robot_computator.ramped_trajectory(robot, detector, robot_computator, p3_pose, COLOR)
             print("after rotation")
 
+            break
 
+        transform_by_z = np.array([[1, 0, 0, 0],
+                                   [0, 1, 0, 0], 
+                                   [0, 0, 1, 0.05],
+                                   [0, 0, 0, 1]])
+        p4_pose = p3_pose @ transform_by_z
 
-        
-        
-        
-        
+        print(p3_pose)
+        print(p4_pose)
+        robot_computator.ramped_trajectory(robot, detector, robot_computator, p4_pose, COLOR)
+
+        robot_computator.ramped_trajectory(robot, detector, robot_computator, p3_pose, COLOR)
+
 if __name__ == "__main__":
     main()
 
