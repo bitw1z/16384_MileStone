@@ -4,8 +4,6 @@ from scipy.spatial.transform import Rotation , Slerp
 
 COLOR = "green"
 
-
-
 class Robot_Computator():
     def __init__(self): 
         self.x_arm_kinematic_params = [(0, 0, 0.267, 0), 
@@ -411,7 +409,7 @@ def main():
 
                 x1_dist = np.linalg.norm((x1 - ee_position))
                 x2_dist = np.linalg.norm((x2 - ee_position))
-
+                
                 if x1_dist > x2_dist: 
                     return x1
                 else: 
@@ -469,7 +467,7 @@ def main():
 
         # robot.grip(0.25)
         # exit(0)
-
+        """
         robot.free_drive()
         input("Enter to stop\n")
         robot.end_free_drive()
@@ -537,14 +535,15 @@ def main():
                                        [1, 0, 0]])        
 
 
-            # robot_computator.ramped_trajectory(robot, detector, robot_computator, p1_pose, COLOR)
+            robot_computator.ramped_trajectory(robot, detector, robot_computator, p1_pose, COLOR)
             print("after p1")
 
             robot_computator.ramped_trajectory(robot, detector, robot_computator, p3_pose, COLOR)
             print("after rotation")
 
             break
-
+        
+        # stab (back and forth)
         transform_by_z = np.array([[1, 0, 0, 0],
                                    [0, 1, 0, 0], 
                                    [0, 0, 1, 0.05],
@@ -553,9 +552,60 @@ def main():
 
         print(p3_pose)
         print(p4_pose)
-        robot_computator.ramped_trajectory(robot, detector, robot_computator, p4_pose, COLOR)
-
+        print("moving to p3 pose!")
+        # robot_computator.ramped_trajectory(robot, detector, robot_computator, p4_pose, COLOR)
         robot_computator.ramped_trajectory(robot, detector, robot_computator, p3_pose, COLOR)
+
+        # parry 
+        def two_pts_average(robot, robot_computator):
+            state = detector.query("red")
+            while state is None:
+                state = detector.query("red")
+        
+            x1, x2 = state[0], state[1]
+            average = (x1 + x2) / 2
+            return average
+        
+        input("Enter to continue")
+        avg_pts = two_pts_average(robot, robot_computator)
+        
+        mid_to_tip = np.array([[1, 0, 0, 0],
+                               [0, 1, 0, 0],
+                               [0, 0, 1, 0.1],
+                               [0, 0, 0, 1]])
+        avg_H = np.eye(4)
+        avg_H[:3, :3] = p3_pose[:3, :3]
+        avg_H[:3, 3] = avg_pts
+        parry_pose = avg_H @ mid_to_tip
+        print("moving to parry_pose!")
+        robot_computator.ramped_trajectory(robot, detector, robot_computator, parry_pose, COLOR)
+        """
+
+        # flourish 
+        # while True:
+        #     robot.free_drive()
+        #     input("Enter to stop\n")
+        #     robot.end_free_drive()
+
+        #     print(robot.joint_values)
+
+        star_qs =[[ 3.420695,  0.092704, -3.467123,  0.461061, -0.102873,  0.507527, -0.217582],
+                  [ 3.418768,  0.411513, -3.543923,  0.396854, -0.10307,  -0.016176,  0.026743],
+                  [ 3.418699, -0.258737, -3.580434,  0.571845, -0.103049,  0.152892,  0.269965],
+                  [ 3.423519,  0.040338, -3.306879,  0.548373, -0.285328, -0.156949, -0.238315],
+                  [ 3.416309,  0.040336, -3.733078,  0.5463,   -0.28351,  -0.156932,  0.682476], 
+                  [ 3.420695,  0.092704, -3.467123,  0.461061, -0.102873,  0.507527, -0.217582]]
+
+        q_stream = np.array([star_qs[0]])
+        for i in range(len(star_qs)-1):
+            qs = np.linspace(star_qs[i], star_qs[i+1], 100)
+            q_stream = np.concatenate((q_stream, qs))
+        
+        import time 
+        robot.set_joint_targets(star_qs[0])
+        for joint in q_stream: 
+            robot.servo_joints(joint)
+            time.sleep(0.01) # 100Hz
 
 if __name__ == "__main__":
     main()
